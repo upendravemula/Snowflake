@@ -9,11 +9,9 @@
 CREATE SCHEMA IF NOT EXISTS BRONZE;
 CREATE SCHEMA IF NOT EXISTS GOLD;
 
-CREATE WAREHOUSE IF NOT EXISTS WH_CUSTOMER_ETL
-  WAREHOUSE_SIZE = 'XSMALL'
-  AUTO_SUSPEND = 60
-  AUTO_RESUME = TRUE
-  INITIALLY_SUSPENDED = TRUE;
+-- The warehouse WH_CUSTOMER_ETL is account-level infrastructure, created once by
+-- an administrator, so it is not part of this deployment. The CI/CD roles only
+-- have USAGE on it (they cannot create warehouses).
 
 CREATE TABLE IF NOT EXISTS BRONZE.CUSTOMERS (
   SOURCE_REC_ID    NUMBER IDENTITY START 1 INCREMENT 1,

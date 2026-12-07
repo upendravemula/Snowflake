@@ -1,0 +1,7 @@
+# Never commit credentials
+*.p8
+*.pem
+*.key
+*.pub
+.env
+snowflake_keys/

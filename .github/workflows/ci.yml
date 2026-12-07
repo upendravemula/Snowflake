@@ -1,0 +1,84 @@
+name: CI - test on DEV
+
+# WHEN does the robot run?
+on:
+  pull_request:          # every time a pull request into main is opened or updated
+    branches: [main]
+  workflow_dispatch:     # also lets you start it by hand from the Actions tab
+
+# The robot may only READ the repo's files. It cannot change the repo.
+permissions:
+  contents: read
+
+# Never run two copies at once; they would both write to the same DEV database.
+concurrency:
+  group: snowflake-dev
+  cancel-in-progress: false
+
+# Connection settings the Snowflake CLI reads automatically.
+env:
+  SNOWFLAKE_ACCOUNT: ${{ secrets.SNOWFLAKE_ACCOUNT }}
+  SNOWFLAKE_USER: ${{ secrets.SNOWFLAKE_USER }}
+  SNOWFLAKE_AUTHENTICATOR: SNOWFLAKE_JWT        # log in with the key pair
+  SNOWFLAKE_ROLE: CI_DEV_ROLE                   # may only touch DEV
+  SNOWFLAKE_WAREHOUSE: WH_CUSTOMER_ETL
+  SNOWFLAKE_DATABASE: CUSTOMER_ANALYTICS_DB_DEV # every script runs against DEV
+
+jobs:
+  test-on-dev:
+    runs-on: ubuntu-latest   # a fresh, temporary Linux machine from GitHub
+    timeout-minutes: 15
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v4
+
+      - name: Install Snowflake CLI
+        run: pip install snowflake-cli
+
+      - name: Save the private key to a temporary file
+        env:
+          SNOWFLAKE_PRIVATE_KEY: ${{ secrets.SNOWFLAKE_PRIVATE_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$SNOWFLAKE_PRIVATE_KEY" > "$RUNNER_TEMP/snowflake_key.p8"
+          echo "SNOWFLAKE_PRIVATE_KEY_FILE=$RUNNER_TEMP/snowflake_key.p8" >> "$GITHUB_ENV"
+
+      - name: Check the connection
+        run: snow sql -x -q "SELECT CURRENT_USER(), CURRENT_ROLE(), CURRENT_DATABASE()"
+
+      # ---- DEPLOY: put the code from this branch into DEV ----
+      - name: Deploy setup (tables, stream)
+        run: snow sql -x --enable-templating NONE -f sql/setup/01_setup.sql
+
+      - name: Deploy pipeline (procedure, task)
+        run: snow sql -x --enable-templating NONE -f sql/pipeline/02_pipeline.sql
+
+      # The task would load data on its own timing. For a repeatable test we pause
+      # it and call the load ourselves, in a known order.
+      - name: Pause the task so the test controls the timing
+        run: snow sql -x -q "ALTER TASK GOLD.TASK_LOAD_DIM_CUSTOMERS SUSPEND"
+
+      # ---- TEST: feed in data, run the load, then check the result ----
+      - name: Test load 1 - initial customers
+        run: |
+          snow sql -x --enable-templating NONE -f tests/03_insert_customers.sql
+          snow sql -x -q "CALL GOLD.DIM_CUSTOMER_LOAD()"
+
+      - name: Test load 2 - city change and new customer
+        run: |
+          snow sql -x --enable-templating NONE -f tests/04_change_customers.sql
+          snow sql -x -q "CALL GOLD.DIM_CUSTOMER_LOAD()"
+
+      - name: Test load 3 - membership upgrade
+        run: |
+          snow sql -x --enable-templating NONE -f tests/04b_upgrade_membership.sql
+          snow sql -x -q "CALL GOLD.DIM_CUSTOMER_LOAD()"
+
+      - name: Validate the results
+        run: snow sql -x --enable-templating NONE -f tests/05_validation.sql
+
+      # Always delete the key file, even if an earlier step failed.
+      - name: Remove the private key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/snowflake_key.p8"
